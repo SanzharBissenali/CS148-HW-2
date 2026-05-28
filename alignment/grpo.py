@@ -293,6 +293,10 @@ class GRPOConfig:
     save_every: int = 25
     use_cot: bool = True
     device: str = "cuda"
+    # vLLM tuning - leave room for the training policy + AdamW state on the same GPU.
+    gpu_memory_utilization: float = 0.45
+    vllm_max_model_len: int | None = 1024
+    vllm_enforce_eager: bool = True
     metrics: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -392,7 +396,15 @@ def train_grpo(config: GRPOConfig | None = None, **overrides) -> dict[str, Any]:
     val_data = _load_gsm8k(cfg.val_split)[: cfg.val_size]
 
     # ----- vLLM inference engine for rollouts -----
-    llm = LLM(model=cfg.model_name_or_path, dtype="bfloat16")
+    llm_kwargs: dict[str, Any] = {
+        "model": cfg.model_name_or_path,
+        "dtype": "bfloat16",
+        "gpu_memory_utilization": cfg.gpu_memory_utilization,
+        "enforce_eager": cfg.vllm_enforce_eager,
+    }
+    if cfg.vllm_max_model_len is not None:
+        llm_kwargs["max_model_len"] = cfg.vllm_max_model_len
+    llm = LLM(**llm_kwargs)
     sampling_params = SamplingParams(
         n=1,
         temperature=cfg.sampling_temperature,
@@ -549,6 +561,25 @@ def main() -> None:
     parser.add_argument("--n-grpo-steps", type=int, default=50)
     parser.add_argument("--no-std-normalize", action="store_true")
     parser.add_argument("--eval-every", type=int, default=5)
+    parser.add_argument(
+        "--gpu-mem-util",
+        type=float,
+        default=GRPOConfig.gpu_memory_utilization,
+        help="Fraction of GPU memory vLLM may use (default 0.45 leaves room for training).",
+    )
+    parser.add_argument(
+        "--vllm-max-model-len",
+        type=int,
+        default=GRPOConfig.vllm_max_model_len,
+    )
+    parser.add_argument("--train-batch-size", type=int, default=GRPOConfig.train_batch_size)
+    parser.add_argument(
+        "--gradient-accumulation-steps",
+        type=int,
+        default=GRPOConfig.gradient_accumulation_steps,
+    )
+    parser.add_argument("--rollout-batch-size", type=int, default=GRPOConfig.rollout_batch_size)
+    parser.add_argument("--group-size", type=int, default=GRPOConfig.group_size)
     args = parser.parse_args()
 
     cfg = GRPOConfig(
@@ -557,6 +588,12 @@ def main() -> None:
         n_grpo_steps=args.n_grpo_steps,
         normalize_by_std=not args.no_std_normalize,
         eval_every=args.eval_every,
+        gpu_memory_utilization=args.gpu_mem_util,
+        vllm_max_model_len=args.vllm_max_model_len,
+        train_batch_size=args.train_batch_size,
+        gradient_accumulation_steps=args.gradient_accumulation_steps,
+        rollout_batch_size=args.rollout_batch_size,
+        group_size=args.group_size,
     )
     train_grpo(cfg)
 
